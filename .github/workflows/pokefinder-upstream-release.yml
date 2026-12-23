@@ -80,8 +80,8 @@ jobs:
             qt-archives: qtbase qtsvg qttools
             qt-tools: ''
     env:
-      CC: ${{ matrix.platform == 'Linux' && 'gcc-14' || '' }}
-      CXX: ${{ matrix.platform == 'Linux' && 'g++-14' || '' }}
+      CC: ${{ matrix.platform == 'Linux' && 'gcc-14' || matrix.platform == 'macOS' && 'clang' || '' }}
+      CXX: ${{ matrix.platform == 'Linux' && 'g++-14' || matrix.platform == 'macOS' && 'clang++' || '' }}
     steps:
       - name: Checkout exact official commit, including submodules
         uses: actions/checkout@v4
@@ -116,6 +116,9 @@ jobs:
         uses: jurplel/install-qt-action@v4
         with:
           version: '6.10.1'
+          # Reuse the explicitly selected Python 3.14. The action's internal setup
+          # accepts >=3.14 and can unexpectedly select versions without wheels.
+          setup-python: false
           archives: ${{ matrix.qt-archives }}
           tools: ${{ matrix.qt-tools }}
           cache: true
