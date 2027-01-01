@@ -19,41 +19,62 @@ concurrency:
 
 jobs:
   sync:
-    name: Safely sync Admiral-Fish/master
+    name: Safely sync official-only upstream-master
     runs-on: ubuntu-latest
     outputs:
       changed: ${{ steps.ff.outputs.changed }}
       sha: ${{ steps.ff.outputs.sha }}
     steps:
-      - name: Checkout local master with full history
+      - name: Checkout preserved historical master with full history
         uses: actions/checkout@v4
         with:
           ref: master
           fetch-depth: 0
           persist-credentials: true
 
-      - name: Fast-forward from official upstream (never force-push)
+      - name: Fast-forward official-only branch (never force-push or rewrite master)
         id: ff
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           git remote add upstream https://github.com/Admiral-Fish/PokeFinder.git
           git fetch --no-tags upstream master
-          current_sha="$(git rev-parse HEAD)"
           new_sha="$(git rev-parse FETCH_HEAD)"
           echo "sha=$new_sha" >> "$GITHUB_OUTPUT"
-          if [[ "$current_sha" == "$new_sha" ]]; then
+
+          # Official master rewrote its own Jump tweaks commit in December 2026.
+          # Preserve historical local master and all custom branches; use a new exact-source
+          # mirror ref. Bootstrap is authorized only for the reviewed ancestry pair.
+          tracking=refs/heads/upstream-master
+          remote_line="$(git ls-remote origin "$tracking")"
+          if [[ -z "$remote_line" ]]; then
+            test "$(git rev-parse HEAD)" = 5b213c697ba95dee68ec17bead7b0cfad4c9c8bd
+            git merge-base --is-ancestor b23aeb3ec5a37d5efc605badc5404eff87ae5422 "$new_sha"
+            git push origin "$new_sha:$tracking"
+            echo "Created exact official mirror: $new_sha"
+          else
+            git fetch --no-tags origin "$tracking"
+            current_sha="$(git rev-parse FETCH_HEAD)"
+            if ! git merge-base --is-ancestor "$current_sha" "$new_sha"; then
+              echo "::error::Official mirror diverged from upstream; refusing destructive sync."
+              exit 1
+            fi
+            if [[ "$current_sha" != "$new_sha" ]]; then
+              git push origin "$new_sha:$tracking"
+              echo "Fast-forwarded official mirror: $current_sha -> $new_sha"
+            fi
+          fi
+
+          # If a prior build failed, a subsequent unchanged-source run still retries publishing.
+          tag="upstream-${new_sha:0:12}"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             echo 'changed=false' >> "$GITHUB_OUTPUT"
-            echo "Already up to date: $new_sha"
-            exit 0
+            echo "Existing release $tag; no scheduled rebuild."
+          else
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
           fi
-          if ! git merge-base --is-ancestor "$current_sha" "$new_sha"; then
-            echo "::error::Local master diverged from official master; refusing destructive sync."
-            exit 1
-          fi
-          git push origin "$new_sha:refs/heads/master"
-          echo 'changed=true' >> "$GITHUB_OUTPUT"
-          echo "Fast-forwarded: $current_sha -> $new_sha"
 
   build:
     name: Build / test / bundle ${{ matrix.platform }}
